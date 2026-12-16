@@ -111,6 +111,7 @@ const DB = {
 };
 let saveTimer = null, memOnly = false;
 function save() {
+  if (CLOUD) { clearTimeout(saveTimer); saveTimer = setTimeout(pushDiff, 150); return; }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => { if (memOnly) return; try { await DB.put('state', S); } catch (e) { toast('保存に失敗しました：' + e.message); } }, 200);
 }
@@ -129,6 +130,153 @@ function commit(fn, msg, undoable = false) {
   fn();
   save();
   if (msg) toast(msg, before ? () => { S = before; save(); render(); toast('元に戻しました'); } : null);
+}
+
+// ============================================================ クラウド同期（家族で共有）
+const CFG = window.JIMUCHO_CONFIG || {};
+const CLOUD = !!(CFG.firebase && CFG.firebase.apiKey && window.FB);
+const COLS = ['danka', 'kojin', 'events'];
+const fb = { app: null, auth: null, db: null, user: null, meta: { owner: '', members: [] }, ready: false };
+const synced = { danka: {}, kojin: {}, events: {} };
+let syncedMeta = '';
+const templeRef = () => FB.doc(fb.db, 'temples', 'main');
+const lowerMail = e => String(e || '').trim().toLowerCase();
+const isOwner = () => CLOUD && fb.user && lowerMail(fb.user.email) === lowerMail(fb.meta.owner);
+const plain = o => JSON.parse(JSON.stringify(o));
+const metaOf = () => ({ types: S.types, cats: S.cats, settings: S.settings });
+function pushDiff() {
+  if (!fb.ready) return;
+  const ops = [];
+  for (const col of COLS) {
+    const cur = new Map(S[col].map(r => [r.id, r]));
+    for (const [id, r] of cur) { const j = JSON.stringify(r); if (synced[col][id] !== j) { ops.push(b => b.set(FB.doc(fb.db, 'temples', 'main', col, id), plain(r))); synced[col][id] = j; } }
+    for (const id of Object.keys(synced[col])) if (!cur.has(id)) { ops.push(b => b.delete(FB.doc(fb.db, 'temples', 'main', col, id))); delete synced[col][id]; }
+  }
+  const mj = JSON.stringify(metaOf());
+  if (mj !== syncedMeta) { const m = plain(metaOf()); ops.push(b => b.set(templeRef(), m, { merge: true })); syncedMeta = mj; }
+  for (let i = 0; i < ops.length; i += 400) {
+    const b = FB.writeBatch(fb.db); ops.slice(i, i + 400).forEach(f => f(b));
+    b.commit().catch(e => toast('クラウドへの保存に失敗しました：' + (e.code === 'permission-denied' ? '権限がありません' : e.message)));
+  }
+}
+// 他の端末の変更を受け取ったら、入力中でなければ画面を描き直す
+let rerenderTimer = null;
+function remoteChanged() {
+  clearTimeout(rerenderTimer);
+  rerenderTimer = setTimeout(() => {
+    const h = location.hash;
+    if (/\/(edit|new)\b|#\/event\/new|#\/data|#\/settings/.test(h) || document.activeElement?.matches?.('input,textarea,select')) return;
+    const y = scrollY; render(); scrollTo(0, y);
+  }, 300);
+}
+function startSync() {
+  return new Promise(resolve => {
+    let pending = COLS.length + 1;
+    const done = () => { if (--pending === 0) { fb.ready = true; resolve(); } };
+    for (const col of COLS) {
+      let first = true;
+      FB.onSnapshot(FB.collection(fb.db, 'temples', 'main', col), snap => {
+        const map = new Map(S[col].map(r => [r.id, r]));
+        for (const ch of snap.docChanges()) {
+          const id = ch.doc.id;
+          if (ch.type === 'removed') { map.delete(id); delete synced[col][id]; }
+          else { const r = { ...ch.doc.data(), id }; map.set(id, r); synced[col][id] = JSON.stringify(r); }
+        }
+        S[col] = [...map.values()];
+        if (first) { first = false; done(); } else remoteChanged();
+      }, e => { toast('同期できません：' + e.message); if (first) { first = false; done(); } });
+    }
+    let firstM = true;
+    FB.onSnapshot(templeRef(), d => {
+      const m = d.data() || {};
+      fb.meta = { owner: m.owner || '', members: m.members || [] };
+      if (m.types) S.types = m.types; if (m.cats) S.cats = m.cats; if (m.settings) S.settings = Object.assign(DEFAULT().settings, m.settings);
+      syncedMeta = JSON.stringify(metaOf());
+      if (firstM) { firstM = false; done(); } else remoteChanged();
+    }, e => { if (firstM) { firstM = false; done(); } });
+  });
+}
+// ログイン画面
+function authScreen(mode = 'login', msg = '') {
+  const A = $('#auth'); A.hidden = false;
+  const u = fb.auth.currentUser;
+  if (mode === 'verify') {
+    A.innerHTML = `<div class="authbox"><div class="brand"><span class="mark"></span>寺務帳</div>
+      <p><b>${esc(u.email)}</b> に確認メールを送りました。メールのリンクを開いてから「確認しました」を押してください。</p>
+      <p class="aerr">${esc(msg)}</p>
+      <div class="acts2"><button class="btn pri" id="vok">確認しました</button><button class="btn" id="vre">メールを再送</button><button class="btn" id="vout">ログアウト</button></div>
+      <p class="hint">メールが見つからない場合は、迷惑メールフォルダも確認してください。</p></div>`;
+    $('#vok').onclick = async () => { await FB.reload(u); if (u.emailVerified) { await u.getIdToken(true); location.reload(); } else authScreen('verify', 'まだ確認が完了していません'); };
+    $('#vre').onclick = async () => { try { await FB.sendEmailVerification(u); authScreen('verify', '再送しました'); } catch (e) { authScreen('verify', authErr(e)); } };
+    $('#vout').onclick = () => FB.signOut(fb.auth).then(() => location.reload());
+    return;
+  }
+  if (mode === 'denied') {
+    A.innerHTML = `<div class="authbox"><div class="brand"><span class="mark"></span>寺務帳</div>
+      <p><b>${esc(u.email)}</b> は、まだ利用を許可されていません。</p><p>管理者（住職）に、このメールアドレスを「設定 → 家族メンバー」に追加してもらってください。追加されたら「もう一度試す」を押してください。</p>
+      <p class="aerr">${esc(msg)}</p>
+      <div class="acts2"><button class="btn pri" id="dre">もう一度試す</button><button class="btn" id="dout">ログアウト</button></div></div>`;
+    $('#dre').onclick = () => location.reload();
+    $('#dout').onclick = () => FB.signOut(fb.auth).then(() => location.reload());
+    return;
+  }
+  const reg = mode === 'register';
+  A.innerHTML = `<form class="authbox" id="af" novalidate><div class="brand"><span class="mark"></span>寺務帳</div>
+    <h2>${reg ? '新規登録' : 'ログイン'}</h2>
+    <label class="f"><span>メールアドレス</span><input type="email" name="em" autocomplete="username" required></label>
+    <label class="f"><span>パスワード${reg ? '（8文字以上）' : ''}</span><input type="password" name="pw" autocomplete="${reg ? 'new-password' : 'current-password'}" required></label>
+    <p class="aerr">${esc(msg)}</p>
+    <button class="btn pri" type="submit" style="width:100%">${reg ? '登録する' : 'ログイン'}</button>
+    <div class="acts2"><button class="btn" type="button" id="sw">${reg ? 'ログインに戻る' : '初めての方（新規登録）'}</button>${reg ? '' : '<button class="btn" type="button" id="fg">パスワードを忘れた</button>'}</div>
+    <p class="hint">家族のうち、管理者が許可したメールアドレスだけが使えます。</p></form>`;
+  const f = $('#af');
+  $('#sw').onclick = () => authScreen(reg ? 'login' : 'register');
+  const fg = $('#fg'); fg && (fg.onclick = async () => { const em = f.em.value.trim(); if (!em) return authScreen('login', 'メールアドレスを入力してから押してください'); try { await FB.sendPasswordResetEmail(fb.auth, em); authScreen('login', 'パスワード再設定のメールを送りました'); } catch (e) { authScreen('login', authErr(e)); } });
+  f.onsubmit = async e => {
+    e.preventDefault(); const em = f.em.value.trim(), pw = f.pw.value;
+    try {
+      if (reg) { if (pw.length < 8) throw { code: 'short' }; const c = await FB.createUserWithEmailAndPassword(fb.auth, em, pw); await FB.sendEmailVerification(c.user); }
+      else await FB.signInWithEmailAndPassword(fb.auth, em, pw);
+    } catch (err) { authScreen(mode, authErr(err)); }
+  };
+}
+function authErr(e) {
+  const m = { 'auth/invalid-credential': 'メールアドレスかパスワードが違います', 'auth/wrong-password': 'パスワードが違います', 'auth/user-not-found': '登録されていないメールアドレスです', 'auth/email-already-in-use': 'このメールアドレスは登録済みです。ログインしてください', 'auth/invalid-email': 'メールアドレスの形式が正しくありません', 'auth/weak-password': 'パスワードが短すぎます', 'auth/too-many-requests': '試行回数が多すぎます。しばらく待ってください', 'auth/network-request-failed': 'インターネットに接続できません', short: 'パスワードは8文字以上にしてください' };
+  return m[e.code] || ('エラー：' + (e.message || e.code));
+}
+async function bootCloud() {
+  fb.app = FB.initializeApp(CFG.firebase);
+  fb.auth = FB.getAuth(fb.app);
+  fb.db = FB.initializeFirestore(fb.app, { localCache: FB.persistentLocalCache({ tabManager: FB.persistentMultipleTabManager() }) });
+  if (CFG.emulator) { FB.connectAuthEmulator(fb.auth, 'http://localhost:9099', { disableWarnings: true }); FB.connectFirestoreEmulator(fb.db, 'localhost', 8080); }
+  return new Promise(resolve => {
+    let started = false;
+    FB.onAuthStateChanged(fb.auth, async u => {
+      fb.user = u;
+      if (!u) { $('#main').innerHTML = ''; authScreen('login'); return; }
+      if (!u.emailVerified) { authScreen('verify'); return; }
+      if (started) return; started = true;
+      // 管理者の初回：お寺のデータ置き場を作る
+      let snap = null;
+      try { snap = await FB.getDoc(templeRef()); }
+      catch (e) { if (e.code === 'permission-denied') { authScreen('denied'); started = false; return; } }
+      if (snap && !snap.exists()) {
+        let local = null; try { await DB.open(); local = await DB.get('state'); } catch (_) {}
+        const base = migrate(local || DEFAULT());
+        try { await FB.setDoc(templeRef(), { owner: lowerMail(u.email), members: [lowerMail(u.email)], ...plain({ types: base.types, cats: base.cats, settings: base.settings }) }); }
+        catch (e) { authScreen('denied', '最初の設定は管理者のアカウントで行ってください'); started = false; return; }
+        S = base; fb.meta = { owner: lowerMail(u.email), members: [lowerMail(u.email)] };
+        await startSync();
+        S = Object.assign(S, { danka: base.danka, kojin: base.kojin, events: base.events });
+        if (base.danka.length) { pushDiff(); setTimeout(() => toast(`この端末のデータ（檀家${base.danka.length}件・故人${base.kojin.length}名）をクラウドに移しました`), 800); }
+      } else {
+        S = DEFAULT();
+        await startSync();
+      }
+      $('#auth').hidden = true; $('#auth').innerHTML = '';
+      resolve();
+    });
+  });
 }
 
 // ============================================================ 参照ヘルパ
@@ -881,8 +1029,21 @@ route(/^settings$/, el => {
       <p class="hint">起動時と、しばらく他のアプリを使った後に4桁の暗証番号を求めます。${st.pin ? '<b>現在：設定済み</b>' : '現在：未設定'}</p>
       <div class="bar"><input id="pin" inputmode="numeric" maxlength="4" placeholder="4桁の数字" style="width:10em" autocomplete="off"><button class="btn sec" id="setpin">${st.pin ? '変更' : '設定'}</button>${st.pin ? '<button class="btn danger" id="clrpin">解除</button>' : ''}</div>
     </section>
-    <section class="card"><h2 style="margin-top:0">すべてのデータを削除</h2><p class="hint">この端末に保存された檀家・故人・予定・設定をすべて消します。先にバックアップを保存してください。</p><button class="btn danger" id="wipe">すべて削除</button></section>
-    <p class="hint">寺務帳 v1.0　データはこの端末のブラウザ内（IndexedDB）に保存され、外部には送信されません。</p>`;
+    ${CLOUD ? `<section class="card"><h2 style="margin-top:0">家族メンバー</h2>
+      <p class="hint">ログイン中：<b>${esc(fb.user?.email)}</b>${isOwner() ? '（管理者）' : ''}</p>
+      ${isOwner() ? `<p class="hint">ここに追加したメールアドレスの人だけが、ログインして同じデータを見たり編集したりできます。追加した人には、アプリのURLを伝えて「新規登録」してもらってください。</p>
+      <ul class="list" id="mem">${fb.meta.members.map(m => `<li><div class="row"><span class="main">${esc(m)}${m === fb.meta.owner ? '（管理者）' : ''}</span>${m === fb.meta.owner ? '' : `<button class="btn sm danger" data-rm="${esc(m)}">外す</button>`}</div></li>`).join('')}</ul>
+      <div class="bar" style="margin-top:10px"><input id="newmem" type="email" class="grow" placeholder="家族のメールアドレス"><button class="btn sec" id="addmem">追加</button></div>` : '<p class="hint">メンバーの追加・削除は管理者が行います。</p>'}
+      <button class="btn" id="logout">ログアウト</button></section>` : ''}
+    <section class="card" ${CLOUD && !isOwner() ? 'hidden' : ''}><h2 style="margin-top:0">すべてのデータを削除</h2><p class="hint">${CLOUD ? 'クラウド上の檀家・故人・予定・設定をすべて消します（家族全員の画面から消えます）。' : 'この端末に保存された檀家・故人・予定・設定をすべて消します。'}先にバックアップを保存してください。</p><button class="btn danger" id="wipe">すべて削除</button></section>
+    <p class="hint">寺務帳 v1.1　${CLOUD ? 'データはクラウド（Firebase）に保存され、許可した家族だけが見られます。電波がない時も使え、つながると自動で同期します。' : 'データはこの端末のブラウザ内（IndexedDB）に保存され、外部には送信されません。'}</p>`;
+  if (CLOUD) {
+    $('#logout', el).onclick = async () => { if (await confirmBox('ログアウトしますか？')) { await FB.signOut(fb.auth); location.reload(); } };
+    const am = $('#addmem', el);
+    am && (am.onclick = async () => { const v = lowerMail($('#newmem', el).value); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return toast('メールアドレスを確認してください'); if (fb.meta.members.includes(v)) return toast('すでに追加されています'); try { const nm = [...new Set([...fb.meta.members, v])]; await FB.updateDoc(templeRef(), { members: nm }); fb.meta.members = nm; toast('追加しました'); render(); } catch (e) { toast('追加できませんでした：' + e.message); } });
+    const ml = $('#mem', el);
+    ml && (ml.onclick = async e => { const m = e.target.dataset.rm; if (!m) return; if (!await confirmBox(`${m} を外しますか？この人は使えなくなります。`, '外す', true)) return; try { const nm = fb.meta.members.filter(x => x !== m); await FB.updateDoc(templeRef(), { members: nm }); fb.meta.members = nm; toast('外しました'); render(); } catch (err) { toast('変更できませんでした：' + err.message); } });
+  }
   for (const r of $$('[name=ord]', el)) r.onchange = () => commit(() => { st.order = r.value; }, '表示を変更しました');
   $('#addtype', el).onclick = () => { const v = $('#newtype', el).value.trim(); if (!v) return; if (S.types.includes(v)) return toast('同じ種別があります'); if (S.types.length >= 50) return toast('種別は50までです'); commit(() => S.types.push(v), '追加しました'); render(); };
   $('#types', el).onclick = async e => {
@@ -923,8 +1084,11 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) hidde
 
 // ============================================================ 起動
 async function boot() {
-  try { await DB.open(); const s = await DB.get('state'); S = migrate(s || DEFAULT()); }
-  catch (e) { memOnly = true; S = DEFAULT(); setTimeout(() => toast('この環境ではデータを保存できません（プライベートブラウズ等）'), 500); }
+  if (CLOUD) { S = DEFAULT(); await bootCloud(); }
+  else {
+    try { await DB.open(); const s = await DB.get('state'); S = migrate(s || DEFAULT()); }
+    catch (e) { memOnly = true; S = DEFAULT(); setTimeout(() => toast('この環境ではデータを保存できません（プライベートブラウズ等）'), 500); }
+  }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (_) {}
   $('#today').textContent = fmtDate(todayISO(), { wd: true });
   showLock();
@@ -935,7 +1099,7 @@ async function boot() {
   if (S.danka.length && (!lb || Date.now() - Date.parse(lb) > 30 * 864e5)) setTimeout(() => toast('しばらくバックアップを取っていません。「データ」から保存してください'), 1500);
 }
 // テスト・デバッグ用
-window.__jimucho = { get S() { return S; }, save, fmtDate, parseDateText, nenkiList, planImport };
+window.__jimucho = { get S() { return S; }, fb, save, fmtDate, parseDateText, nenkiList, planImport };
 // スマホ幅の表に見出しラベルを付ける
 new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) { let i = 0, q = c; while ((q = q.previousElementSibling)) i += q.colSpan; c.dataset.l = c.closest('table').rows[0].cells[i]?.textContent || ''; } }).observe(document.documentElement, { childList: true, subtree: true });
 boot();

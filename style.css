@@ -169,3 +169,10 @@ tr.next td{background:var(--shu2)}
 .hint{font-size:13px;color:var(--mute);margin:4px 0 12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media print{#top,#tabs,.noprint{display:none!important}body{padding:0}}
+
+#auth{position:fixed;inset:0;background:var(--bg);z-index:90;display:grid;place-items:center;padding:20px;overflow:auto}
+#auth[hidden]{display:none}
+.authbox{width:100%;max-width:400px}
+.authbox .brand{font-size:28px;font-weight:700;display:flex;align-items:center;gap:10px;margin-bottom:16px}
+.aerr{color:var(--shu);min-height:1.4em;font-size:14px}
+.acts2{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}

@@ -1,0 +1,29 @@
+rules_version = '2';
+// 寺務帳 セキュリティルール
+// 「OWNER_EMAIL」を管理者（住職）のメールアドレス（小文字）に置き換えて、Firebase コンソールの Firestore「ルール」に貼り付けてください。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isOwner() { return verified() && myEmail() == 'OWNER_EMAIL'; }
+    function temple() { return get(/databases/$(database)/documents/temples/main).data; }
+    function isMember() {
+      return isOwner() || (verified()
+        && exists(/databases/$(database)/documents/temples/main)
+        && myEmail() in temple().members);
+    }
+    match /temples/main {
+      allow read: if isMember();
+      allow create: if isOwner() && request.resource.data.owner == myEmail();
+      // メンバー一覧と管理者は管理者だけが変更できる
+      allow update: if isOwner() || (isMember()
+        && request.resource.data.members == resource.data.members
+        && request.resource.data.owner == resource.data.owner);
+      allow delete: if false;
+      match /{col}/{id} {
+        allow read, write: if isMember() && col in ['danka', 'kojin', 'events'];
+      }
+    }
+    match /{document=**} { allow read, write: if false; }
+  }
+}
