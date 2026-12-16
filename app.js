@@ -484,7 +484,7 @@ function evRow(e, showDate = false) {
   const c = cat(e.cat);
   return `<a class="ev" href="#/event/${encodeURIComponent(e.id)}"><span class="cbar" style="background:${esc(c.color)}"></span>
     <span class="tm">${showDate ? fmtDate(e.date) + '<br>' : ''}${esc(evTime(e))}</span>
-    <span class="main"><b>${esc(c.name)}</b>　${esc(evTitle(e))}${e.tanto ? `<br><span class="small mute">担当：${esc(e.tanto)}</span>` : ''}${e.virtual ? '<br><span class="virt">月忌参り（自動）</span>' : ''}</span></a>`;
+    <span class="main"><b>${esc(c.name)}</b>　${esc(evTitle(e))}${e.tanto ? `<br><span class="small mute">担当：${esc(e.tanto)}</span>` : ''}${e.virtual ? '<br><span class="virt">月忌参り（自動）</span>' : ''}${e.gcal ? '<br><span class="virt">Googleカレンダー</span>' : ''}</span></a>`;
 }
 
 // ============================================================ 予定 詳細・編集
@@ -510,10 +510,12 @@ route(/^event\/([^/]+)$/, (el, [rawId], q) => {
         ${e.tanto ? `<dt>担当</dt><dd>${esc(e.tanto)}</dd>` : ''}
         ${e.memo ? `<dt>メモ</dt><dd>${esc(e.memo)}</dd>` : ''}
       </dl>
+      ${e.gcal ? `<p class="hint">Googleカレンダーから取り込んだ予定です。日時・予定名・削除はGoogleカレンダーで行うと、ここにも反映されます。${e.gcalLink ? `<br><a href="${esc(e.gcalLink)}" target="_blank" rel="noopener">Googleカレンダーで開く</a>` : ''}</p>` : ''}
       ${e.virtual ? '<p class="hint">檀家情報の「月忌参り日取り」から自動で表示している予定です。時刻や担当を変えたい場合は「この回を編集」で通常の予定にできます。</p>' : ''}
     </div>
     <div class="bar">
       ${e.virtual ? `<a class="btn pri" href="#/event/new?from=${encodeURIComponent(e.id)}">この回を編集</a><button class="btn danger" id="skip">この回を取り消す</button>`
+                  : e.gcal ? `<a class="btn pri" href="#/event/${encodeURIComponent(e.id)}/edit">檀家・故人・担当を設定</a>`
                   : `<a class="btn pri" href="#/event/${encodeURIComponent(e.id)}/edit">編集</a><a class="btn" href="#/event/new?copy=${encodeURIComponent(e.id)}">複製</a><button class="btn danger" id="del">削除</button>`}
     </div>`;
   const del = $('#del', el);
@@ -566,13 +568,18 @@ function eventForm(el, e, q = new URLSearchParams()) {
       <div class="bar"><button class="btn pri" type="submit">保存</button><button class="btn" type="button" onclick="history.back()">キャンセル</button></div>
     </form>`;
   const f = $('#f', el);
+  if (e && e.gcal) {
+    for (const x of $$('[data-date] select,[data-date] input,[name=start],[name=end],[name=cat],[name=note]', f)) x.disabled = true;
+    f.insertAdjacentHTML('afterbegin', '<p class="hint">Googleカレンダーから取り込んだ予定です。日時・区分・予定名はGoogleカレンダーで変更してください。ここでは檀家・故人・担当・メモを設定できます（メモはGoogleカレンダー側の説明で上書きされることがあります）。</p>');
+  }
   wirePicker(f, () => { $('#kojinSel', f).innerHTML = kojinOpts(f.dankaId.value); });
   f.onsubmit = ev => {
     ev.preventDefault();
     const { out, err } = collectDates(f); if (err) return toast(err);
     const fd = Object.fromEntries(new FormData(f));
-    const rec = { id: e?.id || rid(), date: out.date, endDate: out.endDate && out.endDate > out.date ? out.endDate : out.date, start: fd.start, end: fd.end, cat: fd.cat, dankaId: fd.dankaId, kojinId: fd.kojinId, note: fd.note.trim(), tanto: fd.tanto.trim(), memo: fd.memo };
+    const rec = { id: e?.id || rid(), date: out.date, endDate: out.endDate && out.endDate > out.date ? out.endDate : out.date, start: fd.start, end: fd.end, cat: fd.cat, dankaId: fd.dankaId, kojinId: fd.kojinId, note: (fd.note || '').trim(), tanto: (fd.tanto || '').trim(), memo: fd.memo || '' };
     if (base.gdate) rec.gdate = base.gdate;
+    if (e && e.gcal) Object.assign(rec, { date: e.date, endDate: e.endDate, start: e.start, end: e.end, cat: e.cat, note: e.note, gcal: true, gcalLink: e.gcalLink || '' });
     commit(() => { if (e) Object.assign(e, rec); else S.events.push(rec); if (rec.tanto && !S.settings.tanto.includes(rec.tanto)) S.settings.tanto.push(rec.tanto); }, '保存しました');
     selDay = rec.date; go('#/event/' + encodeURIComponent(rec.id));
   };
