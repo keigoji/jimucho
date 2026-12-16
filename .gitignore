@@ -2,3 +2,4 @@
 *.json
 !manifest.webmanifest
 .DS_Store
+!google-calendar/appsscript.json
