@@ -103,7 +103,7 @@ const DEFAULT = () => ({
     { id: 'getsuki', name: '月忌参り', color: '#2f6f62', ots: true },
     { id: 'other', name: 'その他', color: '#b07a1f', ots: false },
   ],
-  settings: { nenki: [1, 3, 7, 13, 17, 23, 25, 27, 33, 37, 50], tanto: [], order: 'wa', pin: null, lastBackup: null },
+  settings: { nenki: [1, 3, 7, 13, 17, 23, 25, 27, 33, 37, 50], tanto: [], order: 'wa', pin: null, lastBackup: null, meiArea: ['岐部'] },
 });
 const DB = {
   db: null,
@@ -803,6 +803,40 @@ function nenkiBetween(from, to) {
   for (const k of S.kojin) for (const n of nenkiList(k)) if (n.date >= from && n.date <= to) out.push({ k, n, d: dk(k.dankaId) });
   return out.sort((a, b) => a.n.date.localeCompare(b.n.date));
 }
+// ===== 月命日（指定地区の檀家を、最も新しく亡くなった故人の命日の月ごとに）=====
+let meiMonth = null;
+function meinichiList() {
+  const areas = (S.settings.meiArea || []).map(norm).filter(Boolean);
+  const byD = {}; for (const k of S.kojin) if (k.death) (byD[k.dankaId] = byD[k.dankaId] || []).push(k);
+  const out = [];
+  for (const d of S.danka) {
+    const ad = norm((d.addr1 || '') + ' ' + (d.addr2 || ''));
+    if (!areas.length || !areas.some(a => ad.includes(a))) continue;
+    const k = (byD[d.id] || []).sort((a, b) => b.death.localeCompare(a.death))[0] || null;
+    out.push({ d, k, m: k ? +k.death.slice(5, 7) : 0, day: k ? +k.death.slice(8, 10) : 0 });
+  }
+  return out.sort((a, b) => a.day - b.day || (a.d.kana || a.d.name).localeCompare(b.d.kana || b.d.name, 'ja'));
+}
+route(/^meinichi$/, el => {
+  if (meiMonth == null) meiMonth = new Date().getMonth() + 1;
+  const all = meinichiList(); const cnt = m => all.filter(x => x.m === m).length;
+  const areas = (S.settings.meiArea || []).join('・');
+  el.innerHTML = `
+    <h1>月命日</h1>
+    <p class="hint">住所に「${esc(areas || '（未設定）')}」を含む檀家を、その家で最も新しく亡くなった故人の命日の月で表示します。地区は 設定 → 月命日の対象地区 で変更できます。</p>
+    <div class="yeartabs">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(m => `<button type="button" data-m="${m}" class="${m === meiMonth ? 'on' : ''}">${m}月 <span class="small">${cnt(m)}</span></button>`).join('')}${cnt(0) ? `<button type="button" data-m="0" class="${meiMonth === 0 ? 'on' : ''}">命日未登録 <span class="small">${cnt(0)}</span></button>` : ''}</div>
+    <div class="bar"><span class="count grow" id="cnt"></span><button class="btn sm" id="xl">Excelに出力</button><button class="btn sm" id="pr">印刷</button></div>
+    <div id="out"></div>`;
+  const list = all.filter(x => x.m === meiMonth);
+  $('#cnt', el).textContent = `${meiMonth ? meiMonth + '月' : '命日未登録'}：${list.length}軒（対象 ${all.length}軒）`;
+  $('#out', el).innerHTML = list.length ? `<ul class="list">${list.map(({ d, k, day }) => `<li><a href="#/danka/${d.id}"><span class="main">${k ? `<b style="color:var(--shu)">${day}日</b>　` : ''}<span class="t">${esc(d.name)} 家</span><br><span class="s">${esc(d.addr1 || d.addr2 || '')}${d.tel1 ? '　' + esc(d.tel1) : ''}</span>${k ? `<br><span class="s">故人 ${esc(k.name)}${k.kaimyo ? '　' + esc(k.kaimyo) : ''}　命日 ${fmtDate(k.death)}</span>` : '<br><span class="s">命日が登録された故人がいません</span>'}</span></a></li>`).join('')}</ul>` : '<p class="mute">この月に該当する檀家はいません。</p>';
+  for (const b of $$('.yeartabs button', el)) b.onclick = () => { meiMonth = +b.dataset.m; render(); };
+  $('#xl', el).onclick = () => exportSheet(`月命日${meiMonth || '未登録'}`, ['命日の日', '代表者名', 'かな', '郵便番号', '住所', '電話番号', '故人名', '戒名', '命日（和暦）', '命日（西暦）'],
+    list.map(({ d, k, day }) => { const a = addrOf(d); return [k ? day + '日' : '', d.name, d.kana, a.zip, a.addr, d.tel1, k?.name || '', k?.kaimyo || '', k ? fmtDate(k.death) : '', k ? k.death.replace(/-/g, '/') : '']; }),
+    `寺務帳_月命日_${meiMonth ? meiMonth + '月' : '未登録'}.xlsx`);
+  $('#pr', el).onclick = () => print();
+});
+
 route(/^nenki$/, el => {
   const y0 = new Date().getFullYear();
   if (!nenkiYear) nenkiYear = y0;
@@ -1056,6 +1090,9 @@ route(/^settings$/, el => {
     <section class="card"><h2 style="margin-top:0">担当者</h2><p class="hint">寺族・役僧など、予定の担当者の候補です。カレンダーを担当者別に絞り込めます。</p>
       <div class="bar"><input id="tanto" class="grow" value="${esc(st.tanto.join('、'))}" placeholder="例：住職、副住職、坊守（「、」区切り）"><button class="btn sec" id="savetanto">保存</button></div>
     </section>
+    <section class="card"><h2 style="margin-top:0">月命日の対象地区</h2><p class="hint">住所1・住所2にこの言葉を含む檀家が「月命日」タブに表示されます（複数は「、」区切り）。</p>
+      <div class="bar"><input id="meiarea" class="grow" value="${esc((st.meiArea || []).join('、'))}" placeholder="例：岐部"><button class="btn sec" id="savemei">保存</button></div>
+    </section>
     <section class="card"><h2 style="margin-top:0">アプリのロック</h2>
       <p class="hint">起動時と、しばらく他のアプリを使った後に4桁の暗証番号を求めます。${st.pin ? '<b>現在：設定済み</b>' : '現在：未設定'}</p>
       <div class="bar"><input id="pin" inputmode="numeric" maxlength="4" placeholder="4桁の数字" style="width:10em" autocomplete="off"><button class="btn sec" id="setpin">${st.pin ? '変更' : '設定'}</button>${st.pin ? '<button class="btn danger" id="clrpin">解除</button>' : ''}</div>
@@ -1088,6 +1125,7 @@ route(/^settings$/, el => {
   for (const b of $$('[data-cd]', el)) b.onclick = () => { commit(() => { S.cats.splice(+b.dataset.cd, 1); }, '削除しました', true); render(); };
   $('#addcat', el).onclick = () => { const v = $('#newcat', el).value.trim(); if (!v) return; commit(() => S.cats.push({ id: rid(), name: v, color: '#6b7a8f', ots: false }), '追加しました'); render(); };
   for (const c of $$('[data-nk]', el)) c.onchange = () => commit(() => { const n = +c.dataset.nk; st.nenki = c.checked ? [...new Set([...st.nenki, n])].sort((a, b) => a - b) : st.nenki.filter(x => x !== n); }, '変更しました');
+  $('#savemei', el).onclick = () => commit(() => { st.meiArea = $('#meiarea', el).value.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean); }, '保存しました');
   $('#savetanto', el).onclick = () => commit(() => { st.tanto = $('#tanto', el).value.split(/[、,，\s]+/).map(s => s.trim()).filter(Boolean); }, '保存しました');
   $('#setpin', el).onclick = async () => { const v = $('#pin', el).value.normalize('NFKC'); if (!/^\d{4}$/.test(v)) return toast('4桁の数字を入力してください'); const h = await sha(v); commit(() => { st.pin = h; }, '暗証番号を設定しました'); render(); };
   const cp = $('#clrpin', el); cp && (cp.onclick = () => { commit(() => { st.pin = null; }, 'ロックを解除しました'); render(); });

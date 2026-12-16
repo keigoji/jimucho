@@ -28,8 +28,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 .today{margin-left:auto;font-size:14px;opacity:.85;text-align:right}
 
 /* nav: bottom on phone, side on desktop */
-#tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-#tabs a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:var(--nav-h);text-decoration:none;font-size:11px;color:var(--mute)}
+#tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+#tabs a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;height:var(--nav-h);text-decoration:none;font-size:10px;letter-spacing:-.02em;white-space:nowrap;color:var(--mute)}
 #tabs svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #tabs a.on{color:var(--shu);font-weight:700}
 main{max-width:1240px;margin:0 auto;padding:16px}
