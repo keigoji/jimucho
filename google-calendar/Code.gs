@@ -8,7 +8,8 @@
  * 色の確認：関数「checkColors」を実行すると、これから30日の予定と色の名前が「実行ログ」に出ます。
  */
 const 設定 = {
-  法要の色: ['トマト'],      // 法要として取り込む予定の色（例：['トマト'] / ['トマト', 'ミカン']）
+  // 法要として取り込む予定の色と、寺務帳での区分（本堂／自宅）
+  法要の色: { バナナ: '本堂', ブドウ: '自宅' },
   カレンダーID: 'primary',   // 通常はこのまま（自分のメインのカレンダー）
   取り込み開始日数: 365,     // 最初の取り込みで、何日前の予定から取り込むか
 };
@@ -38,7 +39,7 @@ function checkColors() {
   const want = targetColors_();
   (res.items || []).forEach(ev => {
     const c = ev.colorId ? (COLOR_NAMES[ev.colorId] || ev.colorId) : '（カレンダーの既定色）';
-    console.log(`${want.includes(ev.colorId) ? '◎取り込む' : '　　　　　'}  ${(ev.start.date || ev.start.dateTime).slice(0, 16)}  ${c}  ${ev.summary || '(無題)'}`);
+    console.log(`${want.includes(ev.colorId) ? '◎取り込む' + (placeOf_(ev.colorId) ? '（' + placeOf_(ev.colorId) + '）' : '') : '　　　　　'}  ${(ev.start.date || ev.start.dateTime).slice(0, 16)}  ${c}  ${ev.summary || '(無題)'}`);
   });
 }
 
@@ -110,7 +111,8 @@ function toFields_(ev, id) {
     endDate = Utilities.formatDate(ed, TZ, 'yyyy-MM-dd'); end = Utilities.formatDate(ed, TZ, 'HH:mm');
   }
   const memo = [ev.location ? '場所：' + ev.location : '', stripHtml_(ev.description || '')].filter(Boolean).join('\n');
-  return { id: id, date: date, endDate: endDate, start: start, end: end, cat: 'houyou', note: ev.summary || '(無題)', memo: memo, gcal: true, gcalLink: ev.htmlLink || '' };
+  const place = placeOf_(ev.colorId);
+  return { id: id, date: date, endDate: endDate, start: start, end: end, cat: PLACE_CATS[place] || 'houyou', place: place, note: ev.summary || '(無題)', memo: memo, gcal: true, gcalLink: ev.htmlLink || '' };
 }
 
 // 予定名から檀家を探す（フルネーム → 「◯◯家」「◯◯様」の順）
@@ -143,9 +145,19 @@ function loadDanka_() {
 }
 
 // ---- 共通 ----
-function targetColors_() { return 設定.法要の色.map(c => COLOR_IDS[c] || String(c)); }
+// 色 → 寺務帳の区分（本堂・自宅、それ以外は「法要」）
+const PLACE_CATS = { 本堂: 'houyou_hondo', 自宅: 'houyou_jitaku' };
+function colorMap_() {
+  const m = {}, c = 設定.法要の色;
+  if (Array.isArray(c)) c.forEach(n => { m[COLOR_IDS[n] || String(n)] = ''; });
+  else Object.keys(c).forEach(n => { m[COLOR_IDS[n] || String(n)] = c[n]; });
+  return m;
+}
+function targetColors_() { return Object.keys(colorMap_()); }
+function placeOf_(colorId) { return colorMap_()[colorId] || ''; }
 function checkSettings_() {
-  const bad = 設定.法要の色.filter(c => !COLOR_IDS[c] && !/^\d+$/.test(c));
+  const names = Array.isArray(設定.法要の色) ? 設定.法要の色 : Object.keys(設定.法要の色);
+  const bad = names.filter(c => !COLOR_IDS[c] && !/^\d+$/.test(c));
   if (bad.length) throw new Error('色の名前が正しくありません：' + bad.join('、') + '（使える名前：' + Object.keys(COLOR_IDS).join('、') + '）');
 }
 function calendarEmail_() { return 設定.カレンダーID === 'primary' ? Calendar.Calendars.get('primary').id : 設定.カレンダーID; }

@@ -98,6 +98,8 @@ const DEFAULT = () => ({
   cats: [
     { id: 'sougi', name: '葬儀', color: '#3a3f44', ots: true },
     { id: 'houyou', name: '法要', color: '#c8402a', ots: true },
+    { id: 'houyou_hondo', name: '法要（本堂）', color: '#f6bf26', ots: true },
+    { id: 'houyou_jitaku', name: '法要（自宅）', color: '#8e24aa', ots: true },
     { id: 'getsuki', name: '月忌参り', color: '#2f6f62', ots: true },
     { id: 'other', name: 'その他', color: '#b07a1f', ots: false },
   ],
@@ -119,8 +121,27 @@ function migrate(s) {
   const d = DEFAULT();
   s = Object.assign(d, s); s.settings = Object.assign(DEFAULT().settings, s.settings || {});
   for (const k of ['danka', 'kojin', 'events', 'types', 'cats']) if (!Array.isArray(s[k])) s[k] = d[k];
-  if (!s.cats.find(c => c.id === 'getsuki')) s.cats.push(DEFAULT().cats[2]);
+  ensureCats(s);
   return s;
+}
+
+// 新しく増えた標準の区分（月忌参り・本堂/自宅の法要）を既存データに足す
+function ensureCats(s) {
+  let added = false;
+  const def = DEFAULT().cats;
+  def.forEach((c, i) => {
+    if (s.cats.find(x => x.id === c.id)) return;
+    const prev = def.slice(0, i).reverse().map(x => s.cats.findIndex(y => y.id === x.id)).find(k => k >= 0);
+    s.cats.splice(prev == null || prev < 0 ? s.cats.length : prev + 1, 0, { ...c });
+    added = true;
+  });
+  return added;
+}
+// 背景色に合わせて読みやすい文字色
+function inkOn(hex) {
+  const m = String(hex || '').match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i); if (!m) return '#fff';
+  const [r, g, b] = m.slice(1).map(x => parseInt(x, 16) / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.4 ? '#1d2326' : '#fff';
 }
 
 // 変更＋元に戻す
@@ -192,6 +213,7 @@ function startSync() {
       fb.meta = { owner: m.owner || '', members: m.members || [] };
       if (m.types) S.types = m.types; if (m.cats) S.cats = m.cats; if (m.settings) S.settings = Object.assign(DEFAULT().settings, m.settings);
       syncedMeta = JSON.stringify(metaOf());
+      if (ensureCats(S)) setTimeout(save, 500); // 足した区分をクラウドにも保存
       if (firstM) { firstM = false; done(); } else remoteChanged();
     }, e => { if (firstM) { firstM = false; done(); } });
   });
@@ -437,7 +459,7 @@ route(/^calendar(?:\/(\d{4})-(\d{2}))?$/, (el, [yy, mm]) => {
     const iso = addDays(gridStart, i); const dd = parseISO(iso);
     const list = evOnDay(evs, iso);
     const byCat = {}; for (const e of list) byCat[e.cat] = (byCat[e.cat] || 0) + 1;
-    const pills = Object.entries(byCat).map(([c, n]) => `<span class="pill" style="background:${esc(cat(c).color)}"><span class="pn">${esc(cat(c).name)} </span>${n}</span>`).join('');
+    const pills = Object.entries(byCat).map(([c, n]) => `<span class="pill" style="background:${esc(cat(c).color)};color:${inkOn(cat(c).color)}"><span class="pn">${esc(cat(c).name)} </span>${n}</span>`).join('');
     cells += `<button type="button" class="d ${dd.getMonth() + 1 !== m ? 'out' : ''} ${dd.getDay() === 0 ? 'su' : dd.getDay() === 6 ? 'sa' : ''} ${iso === tISO ? 'tdy' : ''} ${iso === selDay ? 'sel' : ''}" data-d="${iso}" aria-label="${fmtDate(iso)} 予定${list.length}件"><span class="n">${dd.getDate()}</span>${pills}</button>`;
   }
   const monthCounts = {}; for (const e of evs) if (e.date.slice(0, 7) === `${y}-${pad(m)}`) monthCounts[e.cat] = (monthCounts[e.cat] || 0) + 1;
@@ -500,7 +522,7 @@ route(/^event\/([^/]+)$/, (el, [rawId], q) => {
   el.innerHTML = `
     <div class="bar"><a class="btn sm" href="#/calendar/${e.date.slice(0, 7)}">‹ カレンダー</a></div>
     <div class="card">
-      <span class="chip" style="background:${esc(c.color)};color:#fff">${esc(c.name)}</span>
+      <span class="chip" style="background:${esc(c.color)};color:${inkOn(c.color)}">${esc(c.name)}</span>
       <div class="big" style="margin-top:6px">${esc(evTitle(e))}</div>
       <dl class="kv" style="margin-top:12px">
         <dt>日時</dt><dd>${fmtDate(e.date, { wd: true })}　${esc(evTime(e))}${e.endDate && e.endDate !== e.date ? `<br>〜 ${fmtDate(e.endDate, { wd: true })}` : ''}</dd>
