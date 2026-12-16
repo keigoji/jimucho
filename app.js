@@ -256,6 +256,8 @@ async function bootCloud() {
       if (!u) { $('#main').innerHTML = ''; authScreen('login'); return; }
       if (!u.emailVerified) { authScreen('verify'); return; }
       if (started) return; started = true;
+      // メール確認直後は古いトークン（email_verified=false）が残っていることがあるので更新する
+      try { const t = await u.getIdTokenResult(); if (!t.claims.email_verified) await u.getIdToken(true); } catch (_) {}
       // 管理者の初回：お寺のデータ置き場を作る
       let snap = null;
       try { snap = await FB.getDoc(templeRef()); }
