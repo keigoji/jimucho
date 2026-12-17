@@ -282,7 +282,7 @@ async function bootCloud() {
       try { const t = await u.getIdTokenResult(); if (!t.claims.email_verified) await u.getIdToken(true); } catch (_) {}
       // 管理者の初回：お寺のデータ置き場を作る
       let snap = null;
-      try { snap = await FB.getDoc(templeRef()); }
+      try { snap = await Promise.race([FB.getDoc(templeRef()), new Promise(r => setTimeout(() => r(null), navigator.onLine ? 8000 : 1500))]); }
       catch (e) { if (e.code === 'permission-denied') { authScreen('denied'); started = false; return; } }
       if (snap && !snap.exists()) {
         let local = null; try { await DB.open(); local = await DB.get('state'); } catch (_) {}
@@ -1160,6 +1160,9 @@ async function boot() {
   }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (_) {}
   $('#today').textContent = fmtDate(todayISO(), { wd: true });
+  // オフライン表示（つながったら自動で同期される）
+  const offMark = () => { const o = $('#offline'); o.hidden = navigator.onLine; document.body.classList.toggle('off', !navigator.onLine); o.title = CLOUD ? 'つながったら自動で同期します' : ''; };
+  addEventListener('online', () => { offMark(); if (CLOUD) toast('オンラインに戻りました。変更を同期します'); }); addEventListener('offline', () => { offMark(); if (CLOUD) toast('オフラインです。入力した内容は、つながったときに自動で同期されます'); }); offMark();
   showLock();
   render();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
